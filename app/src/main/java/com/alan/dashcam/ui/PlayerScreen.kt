@@ -58,9 +58,15 @@ import kotlinx.coroutines.withContext
 /** remotePath 不为空 = 在线播放记录仪上的文件；否则播放手机里的 localUri */
 class PlayTarget(val title: String, val subtitle: String, val remotePath: String?, val localUri: Uri?)
 
-@OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
+    // 在线回放用 VLC（和原装 app 一样，VLC 自己能解记录仪的声音）；手机里的文件仍用原来的播放器
+    if (target.remotePath != null) VlcPlayerScreen(target, onClose) else ExoPlayerScreen(target, onClose)
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ExoPlayerScreen(target: PlayTarget, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val remote = target.remotePath != null
     var error by remember { mutableStateOf<String?>(null) }
