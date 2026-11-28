@@ -3,9 +3,14 @@ package com.alan.dashcam.data
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSink
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import java.io.File
 import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.abs
 import kotlin.math.min
@@ -101,17 +106,45 @@ class SidecarSink : DataSink {
     override fun close() {}
 }
 
-/** 跟着播放器的时间走，把解码好的声音送进 AudioTrack。posMs / playing 由界面线程定时更新。 */
+/** 在线回放的磁盘缓存（最多 512MB，LRU 自动清理） */
+@UnstableApi
+object VideoCache {
+    @Volatile
+    private var cache: SimpleCache? = null
+
+    @Synchronized
+    fun get(ctx: android.content.Context): SimpleCache =
+        cache ?: SimpleCache(
+            File(ctx.applicationContext.cacheDir, "play_cache"),
+            LeastRecentlyUsedCacheEvictor(512L * 1024 * 1024),
+            StandaloneDatabaseProvider(ctx.applicationContext),
+        ).also { cache = it }
+}
+
+/**
+ * 跟着播放器的时间走，把解码好的声音送进 AudioTrack。
+ * 界面线程定时调用 update()；这里用系统时钟在两次更新之间推算位置，
+ * 所以界面线程卡一下也不会让声音跳回去重放。
+ */
 class SidecarPlayer(private val sc: AdpcmSidecar) {
     @Volatile
-    var posMs = 0L
+    private var posMs = 0L
 
     @Volatile
-    var playing = false
+    private var stamp = 0L
+
+    @Volatile
+    private var playing = false
 
     @Volatile
     private var running = true
     private var thread: Thread? = null
+
+    fun update(pos: Long, isPlaying: Boolean) {
+        posMs = pos
+        stamp = SystemClock.elapsedRealtime()
+        playing = isPlaying
+    }
 
     private fun newTrack(): AudioTrack {
         val mask = if (sc.ch == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
@@ -126,7 +159,7 @@ class SidecarPlayer(private val sc: AdpcmSidecar) {
                 AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(sc.rate).setChannelMask(mask).build(),
             )
-            .setBufferSizeInBytes(maxOf(min, sc.rate * sc.ch * 2))
+            .setBufferSizeInBytes(maxOf(min, sc.rate * sc.ch * 2 * 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
     }
@@ -141,10 +174,14 @@ class SidecarPlayer(private val sc: AdpcmSidecar) {
     }
 
     private fun loop() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
         var track: AudioTrack? = null
         var base = -1L // 此刻 AudioTrack 开头对应的绝对帧号
         var written = 0L
         val silence = ShortArray(sc.rate / 50 * sc.ch)
+        val resyncFrames = sc.rate * 3 / 10 // 偏差超过 300ms 才重新对齐
+        val aheadFrames = sc.rate * 8 / 10 // 提前写入 0.8 秒
+        val urgentFrames = sc.rate / 4 // 少于 0.25 秒还没数据才补静音
         try {
             while (running) {
                 if (!playing) {
@@ -152,32 +189,49 @@ class SidecarPlayer(private val sc: AdpcmSidecar) {
                     Thread.sleep(30)
                     continue
                 }
-                val want = posMs * sc.rate / 1000
+                val nowMs = posMs + (SystemClock.elapsedRealtime() - stamp)
+                val want = nowMs * sc.rate / 1000
                 var t = track
-                val head = if (t != null) t.playbackHeadPosition.toLong() else 0L
-                if (t == null || base < 0 || abs(base + head - want) > sc.rate / 5) {
-                    try { t?.release() } catch (e: Exception) { }
+                var head = if (t != null) t.playbackHeadPosition.toLong() else 0L
+                if (t == null) {
                     t = newTrack()
                     track = t
                     base = want
                     written = 0
+                    head = 0
+                    t.play()
+                } else if (base < 0 || abs(base + head - want) > resyncFrames) {
+                    // 拖动/卡顿后重新对齐：复用同一个 AudioTrack，比重新创建更不容易有杂音
+                    try {
+                        t.pause()
+                        t.flush()
+                    } catch (e: Exception) { }
+                    base = want
+                    written = 0
+                    head = 0
                     t.play()
                 } else if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
                     t.play()
                 }
                 val ahead = written - head
-                if (ahead < sc.rate * 4 / 10) {
-                    val abs = base + written
-                    val idx = (abs / sc.spb).toInt()
-                    val within = (abs % sc.spb).toInt()
+                if (ahead < aheadFrames) {
+                    val absFrame = base + written
+                    val idx = (absFrame / sc.spb).toInt()
+                    val within = (absFrame % sc.spb).toInt()
                     val data = sc.chunk(idx)
-                    if (data != null) {
-                        val frames = sc.spb - within
-                        t.write(data, within * sc.ch, frames * sc.ch, AudioTrack.WRITE_BLOCKING)
-                        written += frames
-                    } else {
+                    val n = if (data != null) {
+                        t.write(data, within * sc.ch, (sc.spb - within) * sc.ch, AudioTrack.WRITE_BLOCKING)
+                    } else if (ahead < urgentFrames) {
                         t.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
-                        written += silence.size / sc.ch
+                    } else {
+                        Thread.sleep(10) // 这块声音还没下载到，先等一下，别急着补静音
+                        0
+                    }
+                    if (n > 0) {
+                        written += n / sc.ch
+                    } else if (n < 0) {
+                        try { t.release() } catch (e: Exception) { }
+                        track = null
                     }
                 } else {
                     Thread.sleep(20)
