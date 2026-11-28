@@ -59,7 +59,11 @@ private val thumbGate = Semaphore(2)
 private fun Thumb(f: RemoteFile) {
     val bmp by produceState<Bitmap?>(thumbCache.get(f.path), f.path) {
         if (value == null) {
-            val b = thumbGate.withPermit { DashApi.thumb(f) }
+            val b = try {
+                thumbGate.withPermit { DashApi.thumb(f) }
+            } catch (e: Exception) {
+                null
+            }
             if (b != null) thumbCache.put(f.path, b)
             value = b
         }

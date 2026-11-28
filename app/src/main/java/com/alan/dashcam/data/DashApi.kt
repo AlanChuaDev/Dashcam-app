@@ -79,7 +79,11 @@ object DashApi {
     }
 
     suspend fun thumb(f: RemoteFile): Bitmap? = withContext(Dispatchers.IO) {
-        val b = thumbBytes(f)
-        BitmapFactory.decodeByteArray(b, 0, b.size)
+        try {
+            val b = thumbBytes(f)
+            BitmapFactory.decodeByteArray(b, 0, b.size)
+        } catch (e: Throwable) {
+            null
+        }
     }
 }

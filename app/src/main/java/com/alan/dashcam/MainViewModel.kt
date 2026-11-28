@@ -193,7 +193,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 文件页是否可见：可见时进入回放模式并读取列表，离开后退出回放 */
     fun filesVisible(v: Boolean) {
         wantFiles = v
-        viewModelScope.launch { syncFilesSession() }
+        viewModelScope.launch {
+            try {
+                syncFilesSession()
+            } catch (e: Exception) {
+                listError.value = "进入文件页失败：${reason(e)}"
+            }
+        }
     }
 
     private suspend fun syncFilesSession() {
