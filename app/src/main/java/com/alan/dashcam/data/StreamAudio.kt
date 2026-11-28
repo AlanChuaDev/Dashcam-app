@@ -13,6 +13,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import java.io.File
 import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -25,8 +26,24 @@ object StreamAudio {
 }
 
 class AdpcmSidecar(val info: AudioTrackInfo) {
-    private val offsets = info.chunkOffsets
+    // 和「下载后转 AAC」的解析保持一致：一个 chunk 里可能有好几个连续的 ADPCM 块，
+    // 这里把每个块单独列出来（块的序号 × 每块采样数 = 时间）。
+    private val offsets: LongArray = run {
+        val l = ArrayList<Long>()
+        for (c in info.chunkOffsets.indices) {
+            val blocks = max(1, Math.round(info.samplesPerChunk(c + 1).toDouble() / info.samplesPerBlock).toInt())
+            for (b in 0 until blocks) l.add(info.chunkOffsets[c] + b.toLong() * info.blockAlign)
+        }
+        l.toLongArray()
+    }
     private val n = offsets.size
+    val total: Int get() = n
+
+    fun decodedBlocks(): Int {
+        var c = 0
+        for (i in 0 until n) if (pcm.get(i) != null) c++
+        return c
+    }
     private val bA = info.blockAlign
     val spb = info.samplesPerBlock
     val ch = info.channels
