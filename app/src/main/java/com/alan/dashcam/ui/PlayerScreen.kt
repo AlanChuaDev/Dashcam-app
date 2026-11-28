@@ -42,6 +42,11 @@ import androidx.media3.ui.PlayerView
 import com.alan.dashcam.data.DashApi
 import com.alan.dashcam.data.DashNet
 import com.alan.dashcam.data.PlaybackSession
+import com.alan.dashcam.data.AdpcmSidecar
+import com.alan.dashcam.data.Mp4Probe
+import com.alan.dashcam.data.SidecarPlayer
+import com.alan.dashcam.data.SidecarSink
+import com.alan.dashcam.data.StreamAudio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,13 +61,20 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
     val remote = target.remotePath != null
     var error by remember { mutableStateOf<String?>(null) }
     var noAudio by remember { mutableStateOf(false) }
+    var soundOn by remember { mutableStateOf(false) }
+    val sidecarPlayer = remember { arrayOf<SidecarPlayer?>(null) }
     var landscape by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val holder = remember { booleanArrayOf(false) } // 是否持有回放会话
 
     val player = remember {
         val factory = if (remote) {
-            DefaultMediaSourceFactory(OkHttpDataSource.Factory(DashNet.client(20)))
+            val http = OkHttpDataSource.Factory(DashNet.client(20))
+            DefaultMediaSourceFactory(
+                androidx.media3.datasource.DataSource.Factory {
+                    androidx.media3.datasource.TeeDataSource(http.createDataSource(), SidecarSink())
+                },
+            )
         } else {
             DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx))
         }
@@ -75,6 +87,22 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
             if (remote) {
                 PlaybackSession.acquire()
                 holder[0] = true
+                StreamAudio.sidecar = null
+                val info = withContext(Dispatchers.IO) {
+                    try {
+                        Mp4Probe.fetchMoov(DashNet.client(20), uri.toString())?.let { Mp4Probe.parseAudio(it) }
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (info != null && info.isMsIma) {
+                    val sc = AdpcmSidecar(info)
+                    StreamAudio.sidecar = sc
+                    val sp = SidecarPlayer(sc)
+                    sidecarPlayer[0] = sp
+                    sp.start()
+                    soundOn = true
+                }
             }
             player.setMediaItem(MediaItem.fromUri(uri))
             player.prepare()
@@ -96,7 +124,22 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
             }
         }
         player.addListener(l)
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        val tick = object : Runnable {
+            override fun run() {
+                sidecarPlayer[0]?.let {
+                    it.posMs = player.currentPosition
+                    it.playing = player.isPlaying
+                }
+                h.postDelayed(this, 40)
+            }
+        }
+        h.post(tick)
         onDispose {
+            h.removeCallbacks(tick)
+            sidecarPlayer[0]?.stop()
+            sidecarPlayer[0] = null
+            StreamAudio.sidecar = null
             player.removeListener(l)
             player.release()
             if (holder[0]) {
@@ -145,7 +188,7 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
         }
         if (error != null) {
             Text(error ?: "", color = CDanger, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
-        } else if (noAudio) {
+        } else if (noAudio && !soundOn) {
             Text(
                 "提示：记录仪的声音是专用格式，在线播放没有声音。下载后会自动转成 AAC，播放有声音。",
                 color = CWarn, fontSize = 12.sp, modifier = Modifier.padding(12.dp),

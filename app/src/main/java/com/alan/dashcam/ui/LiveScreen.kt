@@ -44,10 +44,14 @@ import kotlinx.coroutines.launch
 import com.alan.dashcam.data.DashApi
 
 private val candidates = listOf(
+    "rtsp://192.72.1.1:554/liveRTSP/av1",
+    "rtsp://192.72.1.1:554/liveRTSP/v1",
+    "rtsp://192.72.1.1:554/xxxx.sdp",
+    "rtsp://192.72.1.1:554/live",
+    "rtsp://192.72.1.1:554/",
     "rtsp://192.72.1.1/liveRTSP/av1",
     "rtsp://192.72.1.1/liveRTSP/v1",
     "rtsp://192.72.1.1/xxxx.sdp",
-    "rtsp://192.72.1.1:554/live",
 )
 
 @OptIn(UnstableApi::class)
@@ -56,6 +60,7 @@ fun LiveScreen(onClose: () -> Unit) {
     val ctx = LocalContext.current
     var url by remember { mutableStateOf(candidates[0]) }
     var status by remember { mutableStateOf("选一个地址，点「开始」") }
+    var tcp by remember { mutableStateOf(false) }
     val player = remember { ExoPlayer.Builder(ctx).build() }
 
     DisposableEffect(Unit) {
@@ -63,7 +68,7 @@ fun LiveScreen(onClose: () -> Unit) {
         CoroutineScope(Dispatchers.IO).launch { try { DashApi.playback("exit") } catch (e: Exception) { } }
         val l = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) {
-                status = "连不上这个地址：${e.errorCodeName}"
+                status = "失败：${e.errorCodeName} ${e.cause?.message ?: e.message ?: ""}"
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -82,7 +87,7 @@ fun LiveScreen(onClose: () -> Unit) {
 
     fun start() {
         status = "连接中…"
-        val src = RtspMediaSource.Factory().setForceUseRtpTcp(true)
+        val src = RtspMediaSource.Factory().setForceUseRtpTcp(tcp).setTimeoutMs(8000)
             .createMediaSource(MediaItem.fromUri(Uri.parse(url.trim())))
         player.setMediaSource(src)
         player.prepare()
@@ -106,11 +111,12 @@ fun LiveScreen(onClose: () -> Unit) {
         Text(status, color = CMuted, fontSize = 13.sp)
         OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("RTSP 地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         candidates.forEach { c ->
-            GhostBtn(c.removePrefix("rtsp://192.72.1.1"), Modifier.fillMaxWidth()) { url = c; start() }
+            GhostBtn(c.removePrefix("rtsp://"), Modifier.fillMaxWidth()) { url = c; start() }
         }
+        GhostBtn(if (tcp) "传输方式：TCP（点此换 UDP）" else "传输方式：UDP（点此换 TCP）", Modifier.fillMaxWidth()) { tcp = !tcp }
         PrimaryBtn("开始", Modifier.fillMaxWidth()) { start() }
         Text(
-            "我还没抓到原 App 的实时预览地址，上面是常见地址的猜测。哪个能出画面请告诉我，我会固定下来。",
+            "554 端口确定是 RTSP，但路径仍是猜的。每个都点一下，把底部状态文字（失败原因）截图发我。",
             color = CWarn, fontSize = 12.sp,
         )
     }

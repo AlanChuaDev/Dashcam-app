@@ -108,6 +108,43 @@ object Mp4Probe {
     /** 没有声音轨时返回 null */
     fun readAudio(file: File): AudioTrackInfo? {
         val moov = RandomAccessFile(file, "r").use { readMoov(it) } ?: return null
+        return parseAudio(moov)
+    }
+
+    /** 在线读取：用 Range 请求逐个读 atom 头，找到 moov 后只下载 moov。不支持 Range 或失败返回 null。 */
+    fun fetchMoov(client: okhttp3.OkHttpClient, url: String): ByteArray? {
+        fun range(a: Long, b: Long): ByteArray? {
+            val req = okhttp3.Request.Builder().url(url).header("Range", "bytes=$a-$b").build()
+            client.newCall(req).execute().use { r ->
+                if (r.code != 206) return null
+                return r.body?.bytes()
+            }
+        }
+        var pos = 0L
+        repeat(64) {
+            val h = range(pos, pos + 15) ?: return null
+            if (h.size < 8) return null
+            var size = u32(h, 0)
+            val type = String(h, 4, 4, Charsets.ISO_8859_1)
+            var hs = 8
+            if (size == 1L) {
+                if (h.size < 16) return null
+                size = u64(h, 8)
+                hs = 16
+            }
+            if (size < hs) return null
+            if (type == "moov") {
+                val n = size - hs
+                if (n <= 0 || n > 32L * 1024 * 1024) return null
+                val b = range(pos + hs, pos + size - 1) ?: return null
+                return if (b.size.toLong() == n) b else null
+            }
+            pos += size
+        }
+        return null
+    }
+
+    fun parseAudio(moov: ByteArray): AudioTrackInfo? {
         for (trak in kids(moov, 0, moov.size).filter { it.type == "trak" }) {
             val mdia = kids(moov, trak.start, trak.end).firstOrNull { it.type == "mdia" } ?: continue
             val mdiaKids = kids(moov, mdia.start, mdia.end)
