@@ -43,6 +43,20 @@ object PlaybackSession {
         }
     }
 
+    /** 强制让记录仪退出回放模式（退出 App 时用）：清零计数、停止心跳、发送退出 */
+    suspend fun forceExit() {
+        mutex.withLock {
+            users = 0
+            hb?.cancel()
+            hb = null
+            try {
+                DashApi.playback("exit")
+            } catch (e: Exception) {
+                // 忽略
+            }
+        }
+    }
+
     fun release() {
         scope.launch {
             mutex.withLock {
