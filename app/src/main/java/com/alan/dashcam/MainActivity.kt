@@ -4,6 +4,19 @@ import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import com.alan.dashcam.data.DownloadEngine
+import com.alan.dashcam.data.PlaybackSession
+import com.alan.dashcam.data.RestoreService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,6 +77,16 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent { DashTheme { Root(vm) } }
+        // 被从「最近任务」划掉时，用它让记录仪恢复
+        try { startService(Intent(this, RestoreService::class.java)) } catch (e: Exception) { }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // 其他方式退出时的兜底：没有下载任务就让记录仪恢复
+        if (isFinishing && !DownloadEngine.busy) {
+            CoroutineScope(Dispatchers.IO).launch { try { PlaybackSession.forceExit() } catch (e: Exception) { } }
+        }
     }
 }
 
@@ -90,6 +113,12 @@ private fun Root(vm: MainViewModel) {
         vm.filesVisible(tab == 1 && started == 1)
         onDispose { }
     }
+
+    // 退出确认：先让记录仪恢复，再关闭 App
+    var confirmExit by remember { mutableStateOf(false) }
+    var exiting by remember { mutableStateOf(false) }
+    val exitScope = rememberCoroutineScope()
+    BackHandler(enabled = player == null && editing == null && !live && !settings && !exiting) { confirmExit = true }
 
     val items = listOf("首页", "文件", "下载", "诊断")
     Column(Modifier.fillMaxSize()) {
@@ -133,4 +162,33 @@ private fun Root(vm: MainViewModel) {
     editing?.let { l -> EditScreen(l) { editing = null } }
     if (live) LiveScreen { live = false }
     if (settings) SettingsScreen(vm) { settings = false }
+    if (confirmExit) {
+        val downloading = DownloadEngine.busy
+        AlertDialog(
+            onDismissRequest = { if (!exiting) confirmExit = false },
+            title = { Text("退出 App？") },
+            text = {
+                Text(
+                    when {
+                        exiting -> "正在让记录仪恢复…"
+                        downloading -> "下载还在进行，退出后会在后台继续下载，下载完成后记录仪会自动恢复。"
+                        else -> "退出前会先让记录仪恢复正常录像状态，请稍等一下。"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !exiting,
+                    onClick = {
+                        exiting = true
+                        exitScope.launch {
+                            if (!downloading) withTimeoutOrNull(5000) { PlaybackSession.forceExit() }
+                            (ctx as? Activity)?.finish()
+                        }
+                    },
+                ) { Text("退出") }
+            },
+            dismissButton = { TextButton(enabled = !exiting, onClick = { confirmExit = false }) { Text("取消") } },
+        )
+    }
 }
