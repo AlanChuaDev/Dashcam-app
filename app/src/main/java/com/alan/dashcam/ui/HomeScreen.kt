@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.alan.dashcam.MainViewModel
 
 @Composable
-fun HomeScreen(vm: MainViewModel, go: (Int) -> Unit) {
+fun HomeScreen(vm: MainViewModel, go: (Int) -> Unit, onLive: () -> Unit, onSettings: () -> Unit) {
     val d by vm.dash.collectAsState()
     val ctx = LocalContext.current
     var confirmOff by remember { mutableStateOf(false) }
@@ -62,6 +62,10 @@ fun HomeScreen(vm: MainViewModel, go: (Int) -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PrimaryBtn("浏览文件", Modifier.weight(1f)) { go(1) }
                 GhostBtn("已下载", Modifier.weight(1f)) { go(2) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GhostBtn("实时预览", Modifier.weight(1f)) { onLive() }
+                GhostBtn("记录仪设置", Modifier.weight(1f)) { onSettings() }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GhostBtn("诊断", Modifier.weight(1f)) { go(3) }

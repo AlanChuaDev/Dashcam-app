@@ -43,7 +43,8 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DownloadsScreen(vm: MainViewModel) {
+fun DownloadsScreen(vm: MainViewModel, onPlay: (SavedVideo) -> Unit, onEdit: (List<SavedVideo>) -> Unit) {
+    var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
     var seg by remember { mutableStateOf(0) }
     val tasks by DownloadEngine.tasks.collectAsState()
     val saved by vm.saved.collectAsState()
@@ -94,6 +95,12 @@ fun DownloadsScreen(vm: MainViewModel) {
             if (saved.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("还没有下载过视频", color = CMuted) }
             } else {
+                if (picked.size >= 2) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryBtn("合并所选 ${picked.size} 个") { onEdit(saved.filter { it.uri.toString() in picked }); picked = emptySet() }
+                        GhostBtn("取消选择") { picked = emptySet() }
+                    }
+                }
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
@@ -106,10 +113,11 @@ fun DownloadsScreen(vm: MainViewModel) {
                             Text("$date · ${fmtSize(v.size)}", color = CMuted, fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PrimaryBtn("播放") {
-                                    val i = Intent(Intent.ACTION_VIEW).setDataAndType(v.uri, "video/mp4")
-                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    try { ctx.startActivity(i) } catch (e: Exception) { }
+                                PrimaryBtn("播放") { onPlay(v) }
+                                GhostBtn("编辑") { onEdit(listOf(v)) }
+                                GhostBtn(if (v.uri.toString() in picked) "✓" else "选") {
+                                    val k = v.uri.toString()
+                                    picked = if (k in picked) picked - k else picked + k
                                 }
                                 GhostBtn("分享") {
                                     val i = Intent(Intent.ACTION_SEND).setType("video/mp4")

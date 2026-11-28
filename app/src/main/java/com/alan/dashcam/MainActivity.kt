@@ -31,6 +31,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import com.alan.dashcam.ui.PlayTarget
+import com.alan.dashcam.ui.EditScreen
+import com.alan.dashcam.ui.LiveScreen
+import com.alan.dashcam.ui.SettingsScreen
+import com.alan.dashcam.ui.PlayerScreen
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -65,6 +71,10 @@ class MainActivity : ComponentActivity() {
 private fun Root(vm: MainViewModel) {
     val ctx = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
+    var player by remember { mutableStateOf<PlayTarget?>(null) }
+    var live by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<List<SavedVideo>?>(null) }
     var started by remember { mutableIntStateOf(1) }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -85,9 +95,9 @@ private fun Root(vm: MainViewModel) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> HomeScreen(vm) { tab = it }
-                1 -> FilesScreen(vm)
-                2 -> DownloadsScreen(vm)
+                0 -> HomeScreen(vm, { tab = it }, { live = true }, { settings = true })
+                1 -> FilesScreen(vm) { f -> player = PlayTarget(f.name, f.time.toString().replace("T", " "), f.path, null) }
+                2 -> DownloadsScreen(vm, { v -> player = PlayTarget(v.name, "", null, v.uri) }, { l -> editing = l })
                 else -> DiagScreen(vm)
             }
         }
@@ -119,4 +129,8 @@ private fun Root(vm: MainViewModel) {
             }
         }
     }
+    player?.let { t -> PlayerScreen(t) { player = null } }
+    editing?.let { l -> EditScreen(l) { editing = null } }
+    if (live) LiveScreen { live = false }
+    if (settings) SettingsScreen(vm) { settings = false }
 }

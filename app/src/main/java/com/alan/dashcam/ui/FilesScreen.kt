@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -56,7 +58,7 @@ private val thumbCache = LruCache<String, Bitmap>(80)
 private val thumbGate = Semaphore(2)
 
 @Composable
-private fun Thumb(f: RemoteFile) {
+private fun Thumb(f: RemoteFile, onClick: () -> Unit) {
     val bmp by produceState<Bitmap?>(thumbCache.get(f.path), f.path) {
         if (value == null) {
             val b = try {
@@ -69,13 +71,17 @@ private fun Thumb(f: RemoteFile) {
         }
     }
     Box(
-        Modifier.width(96.dp).height(54.dp).clip(RoundedCornerShape(8.dp)).background(CCard2),
+        Modifier.width(96.dp).height(54.dp).clip(RoundedCornerShape(8.dp)).background(CCard2).clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         val b = bmp
         if (b != null) {
             Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
+        Box(
+            Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).background(Color(0x99000000)),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
     }
 }
 
@@ -94,7 +100,7 @@ private fun dayTitle(d: LocalDate): String {
 }
 
 @Composable
-fun FilesScreen(vm: MainViewModel) {
+fun FilesScreen(vm: MainViewModel, onPlay: (RemoteFile) -> Unit) {
     val connected by vm.dash.collectAsState()
     val normal by vm.normal.collectAsState()
     val event by vm.event.collectAsState()
@@ -106,6 +112,7 @@ fun FilesScreen(vm: MainViewModel) {
     val savedNames by Saved.names.collectAsState()
     var tab by remember { mutableStateOf(0) } // 0 全部 1 循环 2 事件
     var confirmDel by remember { mutableStateOf(false) }
+    var confirmClean by remember { mutableStateOf(false) }
 
     val files = when (tab) {
         1 -> normal
@@ -149,6 +156,13 @@ fun FilesScreen(vm: MainViewModel) {
                 Text("未连接记录仪，请先到首页连接", color = CMuted)
             }
         } else {
+            val cleanable = normal.filter { it.name in savedNames && !(recording && it.path == newestNormal) }
+            if (cleanable.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("已下载的循环录像 ${cleanable.size} 个，占 ${fmtSize(cleanable.sumOf { it.size })}", color = CMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { confirmClean = true }) { Text("清理空间", fontSize = 12.sp) }
+                }
+            }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (err != null) {
                     item { Text(err ?: "", color = CDanger, modifier = Modifier.padding(16.dp), fontSize = 13.sp) }
@@ -189,7 +203,7 @@ fun FilesScreen(vm: MainViewModel) {
                                     if (checked) Icon(Icons.Filled.Check, null, tint = CAccentDark, modifier = Modifier.size(16.dp))
                                 }
                                 Spacer(Modifier.width(10.dp))
-                                Thumb(f)
+                                Thumb(f) { if (!isRec) onPlay(f) }
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(f.time.format(DateTimeFormatter.ofPattern("HH:mm:ss")), color = CText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -242,6 +256,17 @@ fun FilesScreen(vm: MainViewModel) {
             text = { Text("会直接从记录仪 SD 卡删除，无法恢复。没下载的视频将永久丢失。") },
             confirmButton = { TextButton(onClick = { confirmDel = false; vm.deleteSelected() }) { Text("删除") } },
             dismissButton = { TextButton(onClick = { confirmDel = false }) { Text("取消") } },
+        )
+    }
+
+    if (confirmClean) {
+        val list = normal.filter { it.name in savedNames && !(recording && it.path == newestNormal) }
+        AlertDialog(
+            onDismissRequest = { confirmClean = false },
+            title = { Text("清理 ${list.size} 个已下载的视频？") },
+            text = { Text("这些已经保存在手机里，会从记录仪 SD 卡删除，腾出 ${fmtSize(list.sumOf { it.size })}。事件锁定视频不会动。") },
+            confirmButton = { TextButton(onClick = { confirmClean = false; vm.deleteFiles(list) }) { Text("清理") } },
+            dismissButton = { TextButton(onClick = { confirmClean = false }) { Text("取消") } },
         )
     }
 }

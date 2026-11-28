@@ -54,6 +54,9 @@ object DashApi {
 
     suspend fun playback(v: String): String = cfg("action=set&property=Playback&value=$v")
 
+    /** 修改设置（实验）：set&property=Key&value=Val，返回后读回确认 */
+    suspend fun setOption(key: String, value: String): String = cfg("action=set&property=$key&value=$value")
+
     suspend fun wifiOff(): String = cfg("action=set&property=WiFi&value=off")
 
     suspend fun list(kind: Kind, from: Int, count: Int = 30): List<RemoteFile> {

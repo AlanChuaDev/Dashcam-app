@@ -51,6 +51,15 @@ object DashNet {
         }
     }
 
+    /** 直播预览(RTSP)用：让整个进程走 Wi-Fi 网络 */
+    fun bind(context: Context, on: Boolean) {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+        try {
+            cm.bindProcessToNetwork(if (on) network else null)
+        } catch (e: Exception) {
+        }
+    }
+
     fun client(readTimeoutSec: Long = 8): OkHttpClient {
         val n = network
         val key = "${n?.toString() ?: "default"}-$readTimeoutSec"

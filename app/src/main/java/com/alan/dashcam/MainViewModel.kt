@@ -66,6 +66,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val selected = MutableStateFlow<Set<String>>(emptySet())
     val saved = MutableStateFlow<List<SavedVideo>>(emptyList())
     val diagLog = MutableStateFlow("")
+    val menu = MutableStateFlow<Map<String, String>>(emptyMap())
 
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val navigate = MutableSharedFlow<Int>(extraBufferCapacity = 4)
@@ -239,11 +240,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val ev = DashApi.list(Kind.EVENT, 0)
             event.value = ev
             moreEvent.value = ev.size >= PAGE
+            checkNewEvents(ev)
         } catch (e: Exception) {
             listError.value = "读取文件列表失败：${reason(e)}"
             if (e is IOException) markOffline(e)
         } finally {
             listBusy.value = false
+        }
+    }
+
+    private fun checkNewEvents(ev: List<RemoteFile>) {
+        val sp = ctx.getSharedPreferences("seen", android.content.Context.MODE_PRIVATE)
+        val seen = sp.getStringSet("events", null)
+        val now = ev.map { it.name }.toSet()
+        if (seen != null) {
+            val fresh = now - seen
+            if (fresh.isNotEmpty()) notifyEvents(fresh.size)
+        }
+        sp.edit().putStringSet("events", (seen ?: emptySet()) + now).apply()
+    }
+
+    private fun notifyEvents(n: Int) {
+        toast("发现 $n 个新的事件锁定视频")
+        try {
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+            nm.createNotificationChannel(
+                android.app.NotificationChannel("alerts", "事件提醒", android.app.NotificationManager.IMPORTANCE_DEFAULT),
+            )
+            val pi = android.app.PendingIntent.getActivity(
+                ctx, 1, android.content.Intent(ctx, MainActivity::class.java),
+                android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val nt = android.app.Notification.Builder(ctx, "alerts")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("记录仪有新的事件锁定视频")
+                .setContentText("新增 $n 个，打开应用查看")
+                .setContentIntent(pi).setAutoCancel(true).build()
+            nm.notify(2, nt)
+        } catch (e: Exception) {
         }
     }
 
@@ -299,8 +333,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (added > 0) navigate.tryEmit(2)
     }
 
-    fun deleteSelected() {
-        val files = selectedFiles()
+    fun deleteSelected() = deleteFiles(selectedFiles())
+
+    fun deleteFiles(files: List<RemoteFile>) {
         if (files.isEmpty()) return
         viewModelScope.launch {
             var ok = 0
@@ -320,6 +355,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             toast(if (fail == 0) "已删除 $ok 个" else "已删除 $ok 个，$fail 个失败")
+        }
+    }
+
+    // ---------- 设置（实验） ----------
+
+    fun loadMenu() {
+        viewModelScope.launch {
+            try {
+                menu.value = DashApi.menu()
+            } catch (e: Exception) {
+                toast("读取设置失败：${reason(e)}")
+            }
+        }
+    }
+
+    fun setOption(key: String, value: String) {
+        viewModelScope.launch {
+            try {
+                DashApi.setOption(key, value)
+                val m = DashApi.menu()
+                menu.value = m
+                val now = m["Camera.Menu.$key"]
+                toast(if (now == value) "已改为 $value" else "记录仪没有接受（现在是 $now）")
+            } catch (e: Exception) {
+                toast("修改失败：${reason(e)}")
+            }
         }
     }
 
