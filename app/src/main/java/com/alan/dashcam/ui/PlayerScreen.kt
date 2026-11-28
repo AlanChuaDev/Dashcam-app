@@ -153,7 +153,7 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
                 if (++ticks % 12 == 0) {
                     val sc = StreamAudio.sidecar
                     audioDiag = if (sc == null) "" else
-                        "声音：${sc.rate}Hz ${sc.ch}声道，块${sc.info.blockAlign}B，共${sc.total}块，已解码${sc.decodedBlocks()}，播放位置第${player.currentPosition * sc.rate / 1000 / sc.spb}块"
+                        "声音：${sc.rate}Hz ${sc.ch}声道，块${sc.info.blockAlign}B，共${sc.total}块，已解码${sc.decodedBlocks()}，播放位置第${player.currentPosition * sc.rate / 1000 / sc.spb}块；${sidecarPlayer[0]?.diag() ?: ""}"
                 }
                 h.postDelayed(this, 40)
             }
