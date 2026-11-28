@@ -190,8 +190,24 @@ class SidecarPlayer(private val sc: AdpcmSidecar) {
         thread?.interrupt()
     }
 
+    @Volatile
+    private var resyncs = 0
+
+    @Volatile
+    private var writtenFrames = 0L
+
+    @Volatile
+    private var peak = 0
+
+    @Volatile
+    private var err = ""
+
+    /** 显示在播放页底部的调试信息 */
+    fun diag(): String =
+        "重对齐${resyncs}次，已送出${writtenFrames / sc.rate}秒，音量峰值${peak}" + (if (err.isNotEmpty()) "，异常：$err" else "")
+
     private fun loop() {
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (e: Exception) { }
         var track: AudioTrack? = null
         var base = -1L // 此刻 AudioTrack 开头对应的绝对帧号
         var written = 0L
@@ -201,61 +217,70 @@ class SidecarPlayer(private val sc: AdpcmSidecar) {
         val urgentFrames = sc.rate / 4 // 少于 0.25 秒还没数据才补静音
         try {
             while (running) {
-                if (!playing) {
-                    try { track?.pause() } catch (e: Exception) { }
-                    Thread.sleep(30)
-                    continue
-                }
-                val nowMs = posMs + (SystemClock.elapsedRealtime() - stamp)
-                val want = nowMs * sc.rate / 1000
-                var t = track
-                var head = if (t != null) t.playbackHeadPosition.toLong() else 0L
-                if (t == null) {
-                    t = newTrack()
-                    track = t
-                    base = want
-                    written = 0
-                    head = 0
-                    t.play()
-                } else if (base < 0 || abs(base + head - want) > resyncFrames) {
-                    // 拖动/卡顿后重新对齐：复用同一个 AudioTrack，比重新创建更不容易有杂音
-                    try {
-                        t.pause()
-                        t.flush()
-                    } catch (e: Exception) { }
-                    base = want
-                    written = 0
-                    head = 0
-                    t.play()
-                } else if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    t.play()
-                }
-                val ahead = written - head
-                if (ahead < aheadFrames) {
-                    val absFrame = base + written
-                    val idx = (absFrame / sc.spb).toInt()
-                    val within = (absFrame % sc.spb).toInt()
-                    val data = sc.chunk(idx)
-                    val n = if (data != null) {
-                        t.write(data, within * sc.ch, (sc.spb - within) * sc.ch, AudioTrack.WRITE_BLOCKING)
-                    } else if (ahead < urgentFrames) {
-                        t.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
+                try {
+                    if (!playing) {
+                        try { track?.pause() } catch (e: Exception) { }
+                        Thread.sleep(30)
+                        continue
+                    }
+                    val nowMs = posMs + (SystemClock.elapsedRealtime() - stamp)
+                    val want = nowMs * sc.rate / 1000
+                    var t = track
+                    var head = if (t != null) t.playbackHeadPosition.toLong() else 0L
+                    if (t == null || base < 0 || abs(base + head - want) > resyncFrames) {
+                        // 重新对齐：销毁旧的、新建 AudioTrack（有些设备 flush 后播放进度不归零）
+                        if (t != null) resyncs++
+                        try { t?.release() } catch (e: Exception) { }
+                        t = newTrack()
+                        track = t
+                        base = want
+                        written = 0
+                        head = 0
+                        t.play()
+                    } else if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        t.play()
+                    }
+                    val ahead = written - head
+                    if (ahead < aheadFrames) {
+                        val absFrame = base + written
+                        val idx = (absFrame / sc.spb).toInt()
+                        val within = (absFrame % sc.spb).toInt()
+                        val data = sc.chunk(idx)
+                        val n = if (data != null) {
+                            var pk = 0
+                            for (k in within * sc.ch until sc.spb * sc.ch) {
+                                val v = abs(data[k].toInt())
+                                if (v > pk) pk = v
+                            }
+                            peak = pk
+                            t.write(data, within * sc.ch, (sc.spb - within) * sc.ch, AudioTrack.WRITE_BLOCKING)
+                        } else if (ahead < urgentFrames) {
+                            t.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
+                        } else {
+                            Thread.sleep(10) // 这块声音还没下载到，先等一下，别急着补静音
+                            0
+                        }
+                        if (n > 0) {
+                            written += n / sc.ch
+                            writtenFrames += n / sc.ch
+                        } else if (n < 0) {
+                            err = "write=$n"
+                            try { t.release() } catch (e: Exception) { }
+                            track = null
+                        }
                     } else {
-                        Thread.sleep(10) // 这块声音还没下载到，先等一下，别急着补静音
-                        0
+                        Thread.sleep(20)
                     }
-                    if (n > 0) {
-                        written += n / sc.ch
-                    } else if (n < 0) {
-                        try { t.release() } catch (e: Exception) { }
-                        track = null
-                    }
-                } else {
-                    Thread.sleep(20)
+                } catch (e: InterruptedException) {
+                    break
+                } catch (e: Exception) {
+                    // 出错不要让声音线程悄悄退出：记下原因，重建后继续
+                    err = e.javaClass.simpleName + ":" + (e.message ?: "")
+                    try { track?.release() } catch (x: Exception) { }
+                    track = null
+                    try { Thread.sleep(200) } catch (x: InterruptedException) { break }
                 }
             }
-        } catch (e: InterruptedException) {
-        } catch (e: Exception) {
         } finally {
             try { track?.stop() } catch (e: Exception) { }
             try { track?.release() } catch (e: Exception) { }
