@@ -32,5 +32,10 @@
             android:name=".data.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".data.RestoreService"
+            android:exported="false"
+            android:stopWithTask="false" />
     </application>
 </manifest>
