@@ -68,6 +68,7 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
     var soundOn by remember { mutableStateOf(false) }
     val sidecarPlayer = remember { arrayOf<SidecarPlayer?>(null) }
     var landscape by remember { mutableStateOf(false) }
+    var audioDiag by remember { mutableStateOf("") }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val holder = remember { booleanArrayOf(false) } // 是否持有回放会话
 
@@ -145,9 +146,15 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
         }
         player.addListener(l)
         val h = android.os.Handler(android.os.Looper.getMainLooper())
+        var ticks = 0
         val tick = object : Runnable {
             override fun run() {
                 sidecarPlayer[0]?.update(player.currentPosition, player.isPlaying)
+                if (++ticks % 12 == 0) {
+                    val sc = StreamAudio.sidecar
+                    audioDiag = if (sc == null) "" else
+                        "声音：${sc.rate}Hz ${sc.ch}声道，块${sc.info.blockAlign}B，共${sc.total}块，已解码${sc.decodedBlocks()}，播放位置第${player.currentPosition * sc.rate / 1000 / sc.spb}块"
+                }
                 h.postDelayed(this, 40)
             }
         }
@@ -210,6 +217,9 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
                 "提示：记录仪的声音是专用格式，在线播放没有声音。下载后会自动转成 AAC，播放有声音。",
                 color = CWarn, fontSize = 12.sp, modifier = Modifier.padding(12.dp),
             )
+        }
+        if (audioDiag.isNotEmpty()) {
+            Text(audioDiag, color = CMuted, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
         }
     }
 }

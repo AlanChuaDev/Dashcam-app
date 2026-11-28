@@ -46,6 +46,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 
 // 抓包确认：VLC 用的就是这个地址，H.264，UDP，无需认证
 private const val LIVE_URL = "rtsp://192.72.1.1/liveRTSP/v1"
+private const val LIVE_URL_AV = "rtsp://192.72.1.1/liveRTSP/av1" // 尝试带声音的地址（未验证）
 
 @Composable
 fun LiveScreen(onClose: () -> Unit) {
@@ -53,10 +54,11 @@ fun LiveScreen(onClose: () -> Unit) {
     val activity = ctx as? Activity
     var status by remember { mutableStateOf("点「开始」") }
     var tcp by remember { mutableStateOf(false) }
+    var withAudio by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
 
-    val libVlc = remember { LibVLC(ctx, arrayListOf("--no-audio", "-vv")) }
+    val libVlc = remember { LibVLC(ctx, arrayListOf("-vv")) }
     val player = remember { MediaPlayer(libVlc) }
 
     // 全屏：横屏 + 隐藏状态栏/导航栏（从屏幕边缘滑一下可临时唤出）
@@ -109,7 +111,7 @@ fun LiveScreen(onClose: () -> Unit) {
     fun start() {
         status = "连接中…"
         player.stop()
-        val media = Media(libVlc, Uri.parse(LIVE_URL))
+        val media = Media(libVlc, Uri.parse(if (withAudio) LIVE_URL_AV else LIVE_URL))
         media.addOption(":network-caching=300")
         if (tcp) media.addOption(":rtsp-tcp")
         player.media = media
@@ -146,6 +148,7 @@ fun LiveScreen(onClose: () -> Unit) {
         }
         if (!full) {
             Text(status, color = CMuted, fontSize = 13.sp)
+            GhostBtn(if (withAudio) "地址：av1（试带声音，点此换回 v1）" else "地址：v1（仅视频，点此试 av1 带声音）", Modifier.fillMaxWidth()) { withAudio = !withAudio }
             GhostBtn(if (tcp) "传输方式：TCP（点此换 UDP）" else "传输方式：UDP（点此换 TCP）", Modifier.fillMaxWidth()) { tcp = !tcp }
             PrimaryBtn("开始", Modifier.fillMaxWidth()) { start() }
         }
