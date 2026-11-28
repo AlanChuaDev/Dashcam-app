@@ -35,7 +35,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -47,6 +50,7 @@ import com.alan.dashcam.data.Mp4Probe
 import com.alan.dashcam.data.SidecarPlayer
 import com.alan.dashcam.data.SidecarSink
 import com.alan.dashcam.data.StreamAudio
+import com.alan.dashcam.data.VideoCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,15 +74,31 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
     val player = remember {
         val factory = if (remote) {
             val http = OkHttpDataSource.Factory(DashNet.client(20))
+            // 磁盘缓存：看过的部分存在手机里，倒带/重看不用再从记录仪下载
+            val cached = CacheDataSource.Factory()
+                .setCache(VideoCache.get(ctx))
+                .setUpstreamDataSourceFactory(http)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             DefaultMediaSourceFactory(
                 androidx.media3.datasource.DataSource.Factory {
-                    androidx.media3.datasource.TeeDataSource(http.createDataSource(), SidecarSink())
+                    // 声音旁路放在缓存外面：不管数据来自网络还是缓存，都会经过它
+                    androidx.media3.datasource.TeeDataSource(cached.createDataSource(), SidecarSink())
                 },
             )
         } else {
             DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx))
         }
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(factory).build()
+        val builder = ExoPlayer.Builder(ctx).setMediaSourceFactory(factory)
+        if (remote) {
+            builder.setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(30_000, 120_000, 1_500, 4_000)
+                    .setTargetBufferBytes(64 * 1024 * 1024)
+                    .setBackBuffer(20_000, true)
+                    .build(),
+            )
+        }
+        builder.build().also { if (remote) it.setSeekParameters(SeekParameters.CLOSEST_SYNC) }
     }
 
     LaunchedEffect(target) {
@@ -127,10 +147,7 @@ fun PlayerScreen(target: PlayTarget, onClose: () -> Unit) {
         val h = android.os.Handler(android.os.Looper.getMainLooper())
         val tick = object : Runnable {
             override fun run() {
-                sidecarPlayer[0]?.let {
-                    it.posMs = player.currentPosition
-                    it.playing = player.isPlaying
-                }
+                sidecarPlayer[0]?.update(player.currentPosition, player.isPlaying)
                 h.postDelayed(this, 40)
             }
         }
